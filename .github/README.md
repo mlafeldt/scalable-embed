@@ -142,10 +142,11 @@ reading and not for trading.
   (`err.needs_login()` says the same).
 - `Wait(after)`: the backend rate-limited the request, and asked to wait
   `after` if it said how long.
-- `Retry`: the network or the backend failed (a network error or a 5xx), or
-  the Mac is locked, so the same request may succeed later. A command that
-  changes the account may have gone through, so check its outcome before
-  repeating it.
+- `Retry`: the network or the backend failed (a network error, a response
+  cut off or timed out, or a 5xx), the login issuer was unavailable for a
+  session refresh, or the Mac is locked, so the same request may succeed
+  later. A command that changes the account may have gone through, so check
+  its outcome before repeating it.
 - `Stop`: it fails the same way until the request, the account or the app's
   config changes, such as on a 4xx, GraphQL errors, invalid input or `data`
   that doesn't fit your type. Show the error instead of retrying.
@@ -210,7 +211,7 @@ of upstream's `README.md`. Changes to upstream files are limited to these hooks:
 | --- | --- |
 | `Cargo.toml` | `channel-prod` is a default feature (the public repo has no `build.rs` for the dev channel) |
 | `src/lib.rs` | declares `pub mod embed`; `run()` delegates to `run_with()`, which takes the arguments and config for `run_cli`; the update notice after login skips embedded runs |
-| `src/auth.rs` | device-code login split with a prompt callback; response fields and progress sink crate-visible for the embedding adapter |
+| `src/auth.rs` | device-code login split with a prompt callback; response fields and progress sink crate-visible for the embedding adapter; a session refresh's unavailable issuer raises `embed`'s typed error around upstream's |
 | `src/config.rs` | config dir honors the embedder's override |
 | `src/session.rs` | keyring service honors the embedder's override |
 | `src/dpop/secure_enclave.rs` | two label overrides; namespace construction lives in `embed` |

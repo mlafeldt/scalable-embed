@@ -12,6 +12,10 @@ pub struct Error {
     retry_after: Option<Duration>,
     http_status: Option<u16>,
     graphql_errors: Vec<GraphqlError>,
+    /// Whether it failed in a way time can fix that its code doesn't show:
+    /// the connection broke or timed out after the response began, or the
+    /// login issuer was unavailable for a session refresh.
+    transient: bool,
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -24,6 +28,7 @@ impl Error {
             retry_after: None,
             http_status: None,
             graphql_errors: Vec::new(),
+            transient: false,
         }
     }
 
@@ -44,6 +49,7 @@ impl Error {
         match self.code {
             _ if self.needs_login() => NextStep::Login,
             "rate_limited" => NextStep::Wait(self.retry_after),
+            _ if self.transient => NextStep::Retry,
             "network_error" | "refresh_retryable" | "device_locked" => NextStep::Retry,
             "backend_http_error" if matches!(self.http_status, Some(500..=599)) => NextStep::Retry,
             _ => NextStep::Stop,
@@ -85,8 +91,9 @@ pub enum NextStep {
     /// Wait, then try again: the backend rate-limited the request. Holds how
     /// long its `Retry-After` asked to wait; without one, wait generously.
     Wait(Option<Duration>),
-    /// Try again later: the network or the backend failed (a network error
-    /// or a 5xx), the Mac is locked, or a session refresh needs repeating.
+    /// Try again later: the network or the backend failed (a network error,
+    /// a response cut off or timed out, or a 5xx), the login issuer was
+    /// unavailable, the Mac is locked, or a session refresh needs repeating.
     /// A command that changes the account may have gone through before the
     /// network or the backend failed, so check its outcome before repeating it.
     Retry,
@@ -152,16 +159,40 @@ impl From<anyhow::Error> for Error {
             .find_map(|cause| cause.downcast_ref::<GraphqlErrors>())
             .map(|errors| errors.errors.clone())
             .unwrap_or_default();
+        // Upstream classifies a response that breaks off as it reads the body
+        // as `internal_error`, as it does data that doesn't parse.
+        let transient = err.chain().any(|cause| {
+            cause.is::<IssuerUnavailable>()
+                || cause
+                    .downcast_ref::<reqwest::Error>()
+                    .is_some_and(broke_off)
+        });
         Self {
             retry_after,
             http_status,
             graphql_errors,
+            transient,
             ..Self::new(
                 crate::machine::classify_error(&err).code,
                 crate::machine::user_error_message(&err),
             )
         }
     }
+}
+
+/// Whether a request failed for its connection: it couldn't be sent, or the
+/// response broke off or timed out. A body that arrived but doesn't parse is
+/// a decode error too, of a JSON error.
+fn broke_off(err: &reqwest::Error) -> bool {
+    use std::error::Error as _;
+    err.is_timeout()
+        || err.is_connect()
+        || err.is_request()
+        || err.is_body()
+        || (err.is_decode()
+            && !err
+                .source()
+                .is_some_and(|source| source.is::<serde_json::Error>()))
 }
 
 /// A rate limit, which `graphql.rs` raises with the backend's `Retry-After`
@@ -242,6 +273,33 @@ impl fmt::Display for GraphqlErrors {
 }
 
 impl std::error::Error for GraphqlErrors {}
+
+/// The login issuer's metadata or signing keys being unavailable as a session
+/// refresh starts, which `auth.rs` raises around upstream's error, so the
+/// refresh's error can say to try again. Upstream classifies it as
+/// `internal_error`, by its message.
+#[derive(Debug)]
+pub(crate) struct IssuerUnavailable(anyhow::Error);
+
+/// The hook `auth.rs` raises an unavailable issuer with, around upstream's
+/// `error`. The error chain reads as `error`'s did: upstream builds these
+/// errors from messages, so no typed error it classifies by goes missing.
+pub(crate) fn issuer_unavailable(error: anyhow::Error) -> anyhow::Error {
+    anyhow::Error::new(IssuerUnavailable(error))
+}
+
+impl fmt::Display for IssuerUnavailable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Its own message only, as the chain continues with its sources.
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for IssuerUnavailable {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
+    }
+}
 
 impl From<clap::Error> for Error {
     fn from(err: clap::Error) -> Self {
@@ -415,5 +473,68 @@ mod tests {
         assert_eq!(mutation.next_step(), NextStep::Stop);
         let cancelled = Error::new("login_cancelled", "login cancelled");
         assert_eq!(cancelled.next_step(), NextStep::Stop);
+    }
+
+    /// The error reading a GraphQL response's body fails with, as `graphql.rs`
+    /// reads it, when the server sends `response` and then closes the
+    /// connection, or with `stall`, waits past the client's timeout.
+    fn read_body(response: String, stall: bool) -> Error {
+        use anyhow::Context;
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let url = format!("http://{}/graphql", listener.local_addr().expect("address"));
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("connection");
+            let _ = stream.read(&mut [0; 4096]);
+            stream.write_all(response.as_bytes()).expect("response");
+            if stall {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        });
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_millis(200))
+            .build()
+            .expect("client");
+        let response = client.post(url).send().expect("the response's head");
+        let err = (response.json::<Value>())
+            .context("Failed to parse GraphQL JSON response")
+            .expect_err("an unreadable body");
+        server.join().expect("server");
+        Error::from(err.context("query failed"))
+    }
+
+    #[test]
+    fn retries_a_response_that_breaks_off_but_not_one_that_does_not_parse() {
+        let head = |length| format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n");
+        let cut_off = read_body(head(100) + r#"{"data":"#, false);
+        let timed_out = read_body(head(100) + r#"{"data":"#, true);
+        for err in [cut_off, timed_out] {
+            // Classified as upstream classifies it.
+            assert_eq!(err.code(), "internal_error");
+            assert_eq!(err.next_step(), NextStep::Retry, "{err}");
+        }
+        let garbled = read_body(head(9) + "not json!", false);
+        assert_eq!(
+            (garbled.code(), garbled.next_step()),
+            ("internal_error", NextStep::Stop)
+        );
+    }
+
+    #[test]
+    fn retries_a_refresh_the_login_issuer_is_unavailable_for() {
+        let unavailable = || {
+            anyhow::anyhow!("OIDC discovery request returned HTTP 503 at https://issuer.example")
+                .context("Failed fetching OIDC discovery")
+        };
+        let err = Error::from(issuer_unavailable(unavailable()).context("query failed"));
+        // Classified and worded as upstream's error alone was.
+        let plain = Error::from(unavailable().context("query failed"));
+        assert_eq!(plain.next_step(), NextStep::Stop);
+        assert_eq!(
+            (err.code(), err.to_string()),
+            (plain.code(), plain.to_string())
+        );
+        assert_eq!(err.next_step(), NextStep::Retry);
     }
 }

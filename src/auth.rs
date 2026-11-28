@@ -710,6 +710,7 @@ fn begin_refresh_session_at(
     let session_id = match session_id_claim_from_access_token(env_cfg, &session.access_token) {
         Ok(session_id) => session_id,
         Err(AccessTokenVerificationError::Unavailable(error)) => {
+            let error = crate::embed::issuer_unavailable(error);
             return Err(RefreshFailure::IssuerMaterialUnavailable(error));
         }
         Err(AccessTokenVerificationError::Rejected(error)) => {
