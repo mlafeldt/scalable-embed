@@ -477,7 +477,7 @@ mod tests {
 
     /// The error reading a GraphQL response's body fails with, as `graphql.rs`
     /// reads it, when the server sends `response` and then closes the
-    /// connection, or with `stall`, waits past the client's timeout.
+    /// connection, or with `stall`, keeps it open until the client gives up.
     fn read_body(response: String, stall: bool) -> Error {
         use anyhow::Context;
         use std::io::{Read, Write};
@@ -486,14 +486,20 @@ mod tests {
         let url = format!("http://{}/graphql", listener.local_addr().expect("address"));
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("connection");
-            let _ = stream.read(&mut [0; 4096]);
+            let mut buffer = [0; 4096];
+            let _ = stream.read(&mut buffer);
             stream.write_all(response.as_bytes()).expect("response");
             if stall {
-                std::thread::sleep(Duration::from_millis(500));
+                // Until the client hangs up, or a bug would hang the test.
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(10)))
+                    .expect("read timeout");
+                while matches!(stream.read(&mut buffer), Ok(read) if read > 0) {}
             }
         });
+        // Long enough for the response's head to arrive on a busy machine.
         let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_millis(200))
+            .timeout(Duration::from_secs(2))
             .build()
             .expect("client");
         let response = client.post(url).send().expect("the response's head");
