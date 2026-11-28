@@ -136,23 +136,31 @@ Upstream maintains the commands' order flow, so merging a release brings its
 changes along. Nobody maintains your queries but you, which is acceptable for
 reading and not for trading.
 
-Errors carry the code `sc --json` reports, such as `no_session`, `rate_limited`
-or `network_error`, so apps can match on `err.code()`; `err.needs_login()` tells
-when only a new login helps, and `err.retry_after()` how long a rate limit asked
-to wait. When the backend answered with GraphQL errors, `err.graphql_errors()`
-gives each one's `message()`, `code()` (`extensions.code`) and
-`validation_error_code()` (`validationErrors.errorCode`), and `json()` the rest.
-`err.http_status()` gives the status the GraphQL endpoint refused a request
-with, such as 400 or 503, so an app can tell a refusal (a 4xx or GraphQL errors)
-from an outage (a 5xx or `network_error`).
+`err.next_step()` tells an app what to do about an error:
 
-Upstream assigns most codes by its commands' error messages, so a `query` or
-`query_as` of your own fails with few of them besides the session's:
-`invalid_input` for a mutation or for variables that aren't an object,
-`network_error`, `rate_limited`, `backend_http_error` for any other HTTP error,
-a 400 included, and `internal_error` for a GraphQL error or `data` that doesn't
-fit your type. A query that fails every time looks like an outage, so cap how
-often an app retries on these.
+- `Login`: there is no session, or it can't be refreshed anymore
+  (`err.needs_login()` says the same).
+- `Wait(after)`: the backend rate-limited the request, and asked to wait
+  `after` if it said how long.
+- `Retry`: the network or the backend failed (a network error or a 5xx), or
+  the Mac is locked, so the same request may succeed later. A command that
+  changes the account may have gone through, so check its outcome before
+  repeating it.
+- `Stop`: it fails the same way until the request, the account or the app's
+  config changes, such as on a 4xx, GraphQL errors, invalid input or `data`
+  that doesn't fit your type. Show the error instead of retrying.
+
+For details, errors carry the code `sc --json` reports (`err.code()`), such as
+`no_session`, `rate_limited` or `network_error`, the wait a rate limit asked for
+(`err.retry_after()`), the HTTP status the GraphQL endpoint refused a request
+with (`err.http_status()`), and the backend's GraphQL errors
+(`err.graphql_errors()`), with each one's `message()`, `code()`
+(`extensions.code`), `validation_error_code()` (`validationErrors.errorCode`)
+and `json()`. Upstream assigns most codes by its commands' error messages, so a
+`query` of your own fails with few of them besides the session's:
+`invalid_input`, `network_error`, `rate_limited`, `backend_http_error` and
+`internal_error`, the last for GraphQL errors or `data` that doesn't fit your
+type.
 
 - Use an app-specific `config_dir` and `keyring_service` so the app and the
   `sc` CLI never overwrite each other's session or signing key. The service

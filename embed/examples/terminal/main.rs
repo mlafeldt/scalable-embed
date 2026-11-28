@@ -33,7 +33,9 @@ use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Clear, Padding, Paragraph, Row, Table, Tabs};
 use ratatui::{DefaultTerminal, Frame};
-use scalable_embed::{Client, DeviceCodePrompt, LoginEvent, Options, SessionBackendPreference};
+use scalable_embed::{
+    Client, DeviceCodePrompt, LoginEvent, NextStep, Options, SessionBackendPreference,
+};
 
 use model::{Portfolio, TIMEFRAMES};
 use numbers::{eur, plain, signed_eur, signed_pct};
@@ -43,7 +45,8 @@ use worker::{Reply, Request};
 const TICK: Duration = Duration::from_millis(50);
 /// How long after a refresh the next one starts on its own.
 const REFRESH_EVERY: Duration = Duration::from_secs(10);
-/// The same, after the backend rejected a refresh with `rate_limited`.
+/// The same, after the backend rate-limited a refresh without saying for how
+/// long.
 const RATE_LIMITED_WAIT: Duration = Duration::from_secs(5 * 60);
 const COLUMN_GAP: u16 = 3;
 const LOGIN_WIDTH: u16 = 46;
@@ -79,8 +82,8 @@ struct App {
     /// First visible holdings row.
     scroll: usize,
     /// When the next refresh starts on its own, unless one is running or
-    /// nobody is logged in.
-    refresh_at: Instant,
+    /// nobody is logged in. None after a failure that retrying won't fix.
+    refresh_at: Option<Instant>,
     quit: bool,
 }
 
@@ -121,7 +124,7 @@ impl App {
             refreshing: false,
             auth_pending: false,
             scroll: 0,
-            refresh_at: Instant::now() + REFRESH_EVERY,
+            refresh_at: Some(Instant::now() + REFRESH_EVERY),
             quit: false,
         }
     }
@@ -160,7 +163,7 @@ impl App {
 
     fn next_refresh(&self) -> Option<Instant> {
         let on = !self.busy() && matches!(self.session, Session::LoggedIn(_));
-        on.then_some(self.refresh_at)
+        self.refresh_at.filter(|_| on)
     }
 
     fn refresh_if_due(&mut self, now: Instant) {
@@ -234,9 +237,7 @@ impl App {
 
     fn handle(&mut self, reply: Reply) {
         match reply {
-            Reply::Data(_) | Reply::NeedsLogin | Reply::RateLimited(_) | Reply::Error(_) => {
-                self.refreshing = false;
-            }
+            Reply::Data(_) | Reply::Failed(..) => self.refreshing = false,
             Reply::LoginDone(_) | Reply::LoggedOut(_) => self.auth_pending = false,
             Reply::Login(_) => {}
         }
@@ -247,17 +248,22 @@ impl App {
                     "Updated {}",
                     jiff::ZonedDateTime::now().strftime("%H:%M:%S")
                 );
-                self.refresh_at = Instant::now() + REFRESH_EVERY;
+                self.refresh_at = Some(Instant::now() + REFRESH_EVERY);
             }
-            Reply::RateLimited(err) => {
+            Reply::Failed(NextStep::Login, _) => self.start_login(),
+            Reply::Failed(next, err) => {
                 self.status = format!("Error: {err}");
-                self.refresh_at = Instant::now() + RATE_LIMITED_WAIT;
+                let wait = match next {
+                    // Never sooner than usual, even if the backend asks to.
+                    NextStep::Wait(asked) => {
+                        Some(asked.map_or(RATE_LIMITED_WAIT, |asked| asked.max(REFRESH_EVERY)))
+                    }
+                    NextStep::Retry => Some(REFRESH_EVERY),
+                    // Only `r` or a login starts the next one.
+                    NextStep::Login | NextStep::Stop => None,
+                };
+                self.refresh_at = wait.map(|wait| Instant::now() + wait);
             }
-            Reply::Error(err) => {
-                self.status = format!("Error: {err}");
-                self.refresh_at = Instant::now() + REFRESH_EVERY;
-            }
-            Reply::NeedsLogin => self.start_login(),
             Reply::Login(event) => {
                 if let Session::LoggingIn(login) = &mut self.session {
                     login.update(event);
@@ -658,7 +664,10 @@ mod tests {
 
         // The refresh finds the session gone before the logout's reply, which
         // must not open the login dialog.
-        app.handle(Reply::NeedsLogin);
+        app.handle(Reply::Failed(
+            NextStep::Login,
+            "No active session.".to_string(),
+        ));
         assert!(matches!(app.session, Session::LoggedIn(_)));
         app.refresh_if_due(Instant::now() + RATE_LIMITED_WAIT);
         app.handle(Reply::LoggedOut(Ok(())));
@@ -683,13 +692,14 @@ mod tests {
             changes: [None; TIMEFRAMES.len()],
             holdings: Vec::new(),
         };
+        let failed = |next| Reply::Failed(next, "try again".to_string());
+        let asked = Duration::from_secs(60);
         for (reply, wait) in [
             (Reply::Data(empty), REFRESH_EVERY),
-            (Reply::Error("try again".to_string()), REFRESH_EVERY),
-            (
-                Reply::RateLimited("slow down".to_string()),
-                RATE_LIMITED_WAIT,
-            ),
+            (failed(NextStep::Retry), REFRESH_EVERY),
+            (failed(NextStep::Wait(None)), RATE_LIMITED_WAIT),
+            (failed(NextStep::Wait(Some(asked))), asked),
+            (failed(NextStep::Wait(Some(Duration::ZERO))), REFRESH_EVERY),
         ] {
             app.handle(reply);
             let now = Instant::now();
@@ -699,10 +709,26 @@ mod tests {
             assert!(refreshed());
         }
 
-        app.handle(Reply::Error("try again".to_string()));
+        app.handle(failed(NextStep::Retry));
         app.session = Session::LoggedOut;
         app.refresh_if_due(Instant::now() + RATE_LIMITED_WAIT);
         assert!(!refreshed(), "logged out");
+    }
+
+    #[test]
+    fn stops_refreshing_after_a_failure_retrying_wont_fix() {
+        let (mut app, worker_requests) = app();
+        let refreshed = || matches!(worker_requests.try_recv(), Ok(Request::Refresh));
+        app.refresh();
+        assert!(refreshed());
+
+        app.handle(Reply::Failed(NextStep::Stop, "refused".to_string()));
+        assert_eq!(app.status, "Error: refused");
+        app.refresh_if_due(Instant::now() + RATE_LIMITED_WAIT);
+        assert!(!refreshed(), "not on its own");
+
+        app.on_key(key(KeyCode::Char('r')));
+        assert!(refreshed(), "on `r`");
     }
 
     #[test]

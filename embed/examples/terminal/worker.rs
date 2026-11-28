@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use scalable_embed::{Client, LoginEvent};
+use scalable_embed::{Client, LoginEvent, NextStep};
 
 use super::model::Portfolio;
 use super::portfolio;
@@ -19,10 +19,8 @@ pub enum Request {
 
 pub enum Reply {
     Data(Portfolio),
-    NeedsLogin,
-    /// The backend refused the request as too many came before it.
-    RateLimited(String),
-    Error(String),
+    /// A refresh failed: what to do about it, and the error's message.
+    Failed(NextStep, String),
     Login(LoginEvent),
     LoginDone(Result<(), String>),
     LoggedOut(Result<(), String>),
@@ -42,9 +40,7 @@ fn run(mut client: Client, requests: Receiver<Request>, replies: Sender<Reply>) 
         let reply = match request {
             Request::Refresh => match portfolio::fetch(&mut client, &mut ids) {
                 Ok(portfolio) => Reply::Data(portfolio),
-                Err(err) if err.needs_login() => Reply::NeedsLogin,
-                Err(err) if err.code() == "rate_limited" => Reply::RateLimited(err.to_string()),
-                Err(err) => Reply::Error(err.to_string()),
+                Err(err) => Reply::Failed(err.next_step(), err.to_string()),
             },
             Request::Login(cancel) => {
                 ids = None;

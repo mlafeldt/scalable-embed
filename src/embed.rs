@@ -28,7 +28,7 @@ use serde_json::Value;
 mod document;
 mod error;
 
-pub use error::{Error, GraphqlError, Result};
+pub use error::{Error, GraphqlError, NextStep, Result};
 pub(crate) use error::{graphql_errors, http_error, rate_limited};
 
 use crate::auth::{DeviceCodeResponse, LoginProgressSink};

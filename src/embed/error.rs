@@ -38,8 +38,20 @@ impl Error {
         self.code
     }
 
+    /// What an app can do about it, so it needn't tell that from the code,
+    /// the HTTP status and the GraphQL errors itself.
+    pub fn next_step(&self) -> NextStep {
+        match self.code {
+            _ if self.needs_login() => NextStep::Login,
+            "rate_limited" => NextStep::Wait(self.retry_after),
+            "network_error" | "refresh_retryable" | "device_locked" => NextStep::Retry,
+            "backend_http_error" if matches!(self.http_status, Some(500..=599)) => NextStep::Retry,
+            _ => NextStep::Stop,
+        }
+    }
+
     /// Whether only a new login fixes it: there is no session, or it can't be
-    /// refreshed anymore.
+    /// refreshed anymore. The same as `next_step()` being `NextStep::Login`.
     pub fn needs_login(&self) -> bool {
         matches!(self.code, "no_session" | "refresh_relogin_required")
     }
@@ -63,6 +75,26 @@ impl Error {
     pub fn graphql_errors(&self) -> &[GraphqlError] {
         &self.graphql_errors
     }
+}
+
+/// What an app can do about an [`Error`], from [`Error::next_step`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NextStep {
+    /// Log in again: there is no session, or it can't be refreshed anymore.
+    Login,
+    /// Wait, then try again: the backend rate-limited the request. Holds how
+    /// long its `Retry-After` asked to wait; without one, wait generously.
+    Wait(Option<Duration>),
+    /// Try again later: the network or the backend failed (a network error
+    /// or a 5xx), the Mac is locked, or a session refresh needs repeating.
+    /// A command that changes the account may have gone through before the
+    /// network or the backend failed, so check its outcome before repeating it.
+    Retry,
+    /// Don't repeat it as it is: it fails the same way until the request, the
+    /// account or the app's config changes. Such as a 4xx, GraphQL errors,
+    /// invalid input, `data` that doesn't fit your type, a trade control, or
+    /// a cancelled login.
+    Stop,
 }
 
 /// One error from a GraphQL response's `errors`, as the backend sent it.
@@ -343,5 +375,45 @@ mod tests {
         let err = Error::from(source);
         assert_eq!(err.code(), "refresh_relogin_required");
         assert!(err.needs_login());
+    }
+
+    #[test]
+    fn tells_what_to_do_next_about_each_error_as_upstream_raises_it() {
+        let next = |err: anyhow::Error| Error::from(err.context("query failed")).next_step();
+        let http = |status| {
+            let message = format!("GraphQL HTTP error {status} during BrokerPortfolio");
+            anyhow::Error::new(http_error(message, status))
+        };
+        let limited = |seconds| {
+            let message = "RATE_LIMITED: backend rate limit exceeded".to_string();
+            anyhow::Error::new(rate_limited(message, seconds))
+        };
+
+        let no_session = anyhow::anyhow!("no session file").context("No active session.");
+        assert_eq!(next(no_session), NextStep::Login);
+        let rejected = crate::auth::refresh_relogin_required("refresh token was rejected");
+        assert_eq!(next(rejected.into_error()), NextStep::Login);
+
+        let wait = Duration::from_secs(30);
+        assert_eq!(next(limited(Some(30))), NextStep::Wait(Some(wait)));
+        assert_eq!(next(limited(None)), NextStep::Wait(None));
+
+        let offline = anyhow::anyhow!("dns error").context("Failed to call GraphQL endpoint");
+        assert_eq!(next(offline), NextStep::Retry);
+        assert_eq!(next(http(503)), NextStep::Retry);
+        let locked = crate::dpop::map_secure_enclave_signing_error(-25308, "OSStatus -25308");
+        assert_eq!(next(locked), NextStep::Retry);
+        let unsaved = anyhow::anyhow!("disk full");
+        let unsaved = crate::auth::refresh_retryable_with_error("session not saved", unsaved);
+        assert_eq!(next(unsaved.into_error()), NextStep::Retry);
+
+        assert_eq!(next(http(400)), NextStep::Stop);
+        let errors = serde_json::json!([{"message": "Transaction with ID tx-1 not found"}]);
+        let refused = graphql_errors("GraphQL returned errors".to_string(), errors);
+        assert_eq!(next(anyhow::Error::new(refused)), NextStep::Stop);
+        let mutation = Error::invalid_input("query: mutations aren't allowed");
+        assert_eq!(mutation.next_step(), NextStep::Stop);
+        let cancelled = Error::new("login_cancelled", "login cancelled");
+        assert_eq!(cancelled.next_step(), NextStep::Stop);
     }
 }
