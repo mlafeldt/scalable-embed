@@ -36,6 +36,24 @@ impl Error {
         Self::new("invalid_input", message)
     }
 
+    /// A connection failure that can be retried, for implementations that
+    /// stand in for [`Client`](super::Client). The message is display text,
+    /// not used to classify the error.
+    pub fn network(message: impl Into<String>) -> Self {
+        Self::new("network_error", message)
+    }
+
+    /// An HTTP 429 rate limit, for implementations that stand in for
+    /// [`Client`](super::Client), with the backend's wait when it supplied
+    /// one. The message is display text, not used to classify the error.
+    pub fn rate_limited(message: impl Into<String>, retry_after: Option<Duration>) -> Self {
+        Self {
+            retry_after,
+            http_status: Some(429),
+            ..Self::new("rate_limited", message)
+        }
+    }
+
     /// The code `sc --json` reports in `error.code`, such as `no_session`,
     /// `rate_limited`, `network_error` or `invalid_input`. A login stopped
     /// by its `cancel` flag has code `login_cancelled`.
@@ -433,6 +451,27 @@ mod tests {
         let err = Error::from(source);
         assert_eq!(err.code(), "refresh_relogin_required");
         assert!(err.needs_login());
+    }
+
+    #[test]
+    fn constructs_retryable_errors_without_classifying_their_messages() {
+        let offline = Error::network("connection unavailable");
+        assert_eq!(offline.code(), "network_error");
+        assert_eq!(offline.next_step(), NextStep::Retry);
+        assert_eq!(offline.to_string(), "connection unavailable");
+        assert_eq!(offline.http_status(), None);
+        assert_eq!(offline.retry_after(), None);
+        assert!(offline.graphql_errors().is_empty());
+
+        for wait in [None, Some(Duration::from_secs(120))] {
+            let limited = Error::rate_limited("please slow down", wait);
+            assert_eq!(limited.code(), "rate_limited");
+            assert_eq!(limited.next_step(), NextStep::Wait(wait));
+            assert_eq!(limited.to_string(), "please slow down");
+            assert_eq!(limited.http_status(), Some(429));
+            assert_eq!(limited.retry_after(), wait);
+            assert!(limited.graphql_errors().is_empty());
+        }
     }
 
     #[test]
