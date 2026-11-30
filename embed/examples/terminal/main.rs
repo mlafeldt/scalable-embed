@@ -229,7 +229,8 @@ impl App {
     }
 
     fn refresh(&mut self) {
-        if !self.busy() {
+        // Logged out, it could only fail.
+        if !self.busy() && matches!(self.session, Session::LoggedIn(_)) {
             self.status = "Refreshing...".to_string();
             self.send(Request::Refresh);
         }
@@ -394,8 +395,9 @@ impl App {
     fn key_hints(&self) -> Line<'_> {
         // The login dialog shows its own keys.
         let dialog = matches!(self.session, Session::LoggingIn(_));
+        let logged_in = matches!(self.session, Session::LoggedIn(_));
         let hints = [
-            (!dialog).then_some(("r", "Refresh")),
+            logged_in.then_some(("r", "Refresh")),
             self.login_label().map(|label| ("l", label)),
             (!dialog).then_some(("Tab", "Timeframe")),
             Some(("q", "Quit")),
@@ -713,6 +715,19 @@ mod tests {
         app.session = Session::LoggedOut;
         app.refresh_if_due(Instant::now() + RATE_LIMITED_WAIT);
         assert!(!refreshed(), "logged out");
+    }
+
+    #[test]
+    fn refreshes_only_when_logged_in() {
+        let (mut app, worker_requests) = app();
+        app.session = Session::LoggedOut;
+        app.on_key(key(KeyCode::Char('r')));
+        assert!(worker_requests.try_recv().is_err(), "nothing to refresh");
+        let hints = app.key_hints();
+        assert!(
+            hints.spans.iter().all(|span| span.content != "r"),
+            "no refresh hint"
+        );
     }
 
     #[test]
