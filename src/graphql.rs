@@ -298,6 +298,12 @@ fn decode_graphql_data<R: DeserializeOwned>(
     serde_json::from_str(data.get()).context("Failed to parse GraphQL JSON response data")
 }
 
+/// Decodes a response body as `execute_graphql` does (fork hook for `embed`).
+pub(crate) fn decode_graphql_body(body: &str, operation_name: Option<&str>) -> Result<Value> {
+    let parsed = serde_json::from_str(body).context("Failed to parse GraphQL JSON response")?;
+    decode_graphql_data(parsed, operation_name)
+}
+
 pub(crate) fn enforce_graphql_access_policy(
     query: &str,
     operation_name: Option<&str>,

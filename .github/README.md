@@ -163,6 +163,11 @@ and `json()`. Upstream assigns most codes by its commands' error messages, so a
 `internal_error`, the last for GraphQL errors or `data` that doesn't fit your
 type.
 
+`decode_response` gives what `query` returns when the backend answers with a
+GraphQL response body: its `data`, or the error its `errors` fail it with. A
+stand-in for `Client` in your tests can then answer with responses recorded
+from the backend.
+
 - Use an app-specific `config_dir` and `keyring_service` so the app and the
   `sc` CLI never overwrite each other's session or signing key. The service
   also namespaces the Secure Enclave key when that backend is selected.
@@ -215,7 +220,7 @@ of upstream's `README.md`. Changes to upstream files are limited to these hooks:
 | `src/config.rs` | config dir honors the embedder's override |
 | `src/session.rs` | keyring service honors the embedder's override |
 | `src/dpop/secure_enclave.rs` | two label overrides; namespace construction lives in `embed` |
-| `src/graphql.rs` | errors raise `embed`'s typed ones, each with upstream's message: a 429 with the `Retry-After` seconds, any other HTTP error with its status, a response's `errors` with the errors |
+| `src/graphql.rs` | errors raise `embed`'s typed ones, each with upstream's message: a 429 with the `Retry-After` seconds, any other HTTP error with its status, a response's `errors` with the errors; a response body decodes for `embed` as a call's does |
 
 `AGENTS.md` holds the rule that keeps it that way.
 

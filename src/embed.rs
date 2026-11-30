@@ -128,6 +128,17 @@ where
     }
 }
 
+/// What `Client::query` returns when the backend answers a query of
+/// `operation_name` with the GraphQL response `body`: its `data`, or the error
+/// its `errors` fail it with. So a stand-in for `Client` in your tests can
+/// answer with responses recorded from the backend.
+pub fn decode_response(operation_name: &str, body: &Value) -> Result<Value> {
+    Ok(crate::graphql::decode_graphql_body(
+        &body.to_string(),
+        Some(operation_name),
+    )?)
+}
+
 pub struct Options {
     /// Holds the session (file backend), signing key, broker context and
     /// confirmation stores. Use an app-specific directory so the app and the
@@ -488,7 +499,37 @@ fn parse<R: DeserializeOwned>(data: Value) -> Result<R> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    #[test]
+    fn decodes_a_response_as_a_query_answered_with_it_would() {
+        let data = json!({"account": {"id": "account"}});
+        let answered = decode_response("Account", &json!({"data": data}));
+        assert_eq!(answered.expect("data"), data);
+        // As the backend refuses a transaction it can't find.
+        let errors = json!([{
+            "errorType": "DataFetchingException",
+            "extensions": {"classification": "DataFetchingException", "code": "BAD_REQUEST"},
+            "message": "Transaction with ID gone not found",
+            "validationErrors": {"errorCode": "TransactionNotFound"},
+        }]);
+        let refused = decode_response("Details", &json!({"errors": errors}));
+        let err = refused.expect_err("refused");
+        assert_eq!(
+            err.to_string(),
+            "GraphQL returned errors for Details (code: BAD_REQUEST)"
+        );
+        assert_eq!(err.next_step(), NextStep::Stop);
+        let [error] = err.graphql_errors() else {
+            panic!("one error: {:?}", err.graphql_errors());
+        };
+        assert_eq!(error.validation_error_code(), Some("TransactionNotFound"));
+        assert_eq!(error.json(), &errors[0]);
+        let empty = decode_response("Account", &json!({})).expect_err("no data");
+        assert_eq!(empty.next_step(), NextStep::Stop);
+    }
 
     #[test]
     fn secure_enclave_label_is_scoped_to_the_app_service() {
