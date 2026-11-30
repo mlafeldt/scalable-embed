@@ -39,3 +39,7 @@ workspace of its own; drop `--locked` there when you add a dependency.
 Upstream's code is rustfmt-clean, so formatting changes only fork lines. After
 a merge brings an upstream file that isn't, revert what `cargo fmt` changed in
 it.
+
+## Git
+
+Omit `Co-Authored-By` trailers from commit messages.
