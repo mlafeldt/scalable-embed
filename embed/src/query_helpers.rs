@@ -21,8 +21,9 @@ pub enum Timeframe {
     Unknown,
 }
 
-/// Deserializes a JSON number, a decimal string (the API sends some decimals
-/// as strings) or null. For your own types, e.g. for `Client::query_as`:
+/// Deserializes a finite JSON number, a finite decimal string (the API sends
+/// some decimals as strings) or null. For your own types, e.g. for
+/// `Client::query_as`:
 /// `#[serde(default, deserialize_with = "scalable_embed::decimal")]`.
 pub fn decimal<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
     #[derive(Deserialize)]
@@ -31,11 +32,15 @@ pub fn decimal<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>
         Number(f64),
         Text(String),
     }
-    match Option::<Raw>::deserialize(deserializer)? {
-        None => Ok(None),
-        Some(Raw::Number(n)) => Ok(Some(n)),
-        Some(Raw::Text(s)) => s.trim().parse().map(Some).map_err(serde::de::Error::custom),
+    let value = match Option::<Raw>::deserialize(deserializer)? {
+        None => return Ok(None),
+        Some(Raw::Number(n)) => n,
+        Some(Raw::Text(s)) => s.trim().parse::<f64>().map_err(serde::de::Error::custom)?,
+    };
+    if !value.is_finite() {
+        return Err(serde::de::Error::custom("expected a finite decimal"));
     }
+    Ok(Some(value))
 }
 
 #[cfg(test)]
@@ -69,6 +74,17 @@ mod tests {
         );
         assert_eq!(value(json!({"timeframe": "MAX", "value": null})), None);
         assert_eq!(value(json!({"timeframe": "MAX"})), None);
+    }
+
+    #[test]
+    fn rejects_non_finite_decimals() {
+        for value in ["NaN", "inf", "-inf", "Infinity", "1e999"] {
+            assert!(
+                serde_json::from_value::<Return>(json!({"timeframe": "MAX", "value": value}))
+                    .is_err(),
+                "accepted {value}"
+            );
+        }
     }
 
     #[test]
