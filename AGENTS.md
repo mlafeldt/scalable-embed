@@ -10,6 +10,10 @@ so the fork keeps its footprint in upstream files minimal.
 - Fork code: `src/embed.rs`, `src/embed/`, `embed/` and `tests/embed.rs`.
 - Code that needs none of upstream's internals: the `embed/` crate. It has a
   `Cargo.lock` of its own and can take any dependency.
+- Tests: beside the library behavior they check, in `src/embed/`,
+  `tests/embed.rs` or `embed/src/`. The example is documentation, checked by
+  building it: tests written while changing it are scratch, deleted before the
+  commit.
 - Fork docs: `.github/README.md`. The root `README.md` is upstream's.
 
 ## Hooks

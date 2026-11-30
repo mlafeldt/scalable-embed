@@ -52,21 +52,3 @@ pub fn signed_eur(value: Option<f64>) -> String {
 pub fn signed_pct(value: Option<f64>) -> String {
     or_dash(value, |v| format!("{} %", signed(v)))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn formats_german_numbers() {
-        assert_eq!(eur(Some(123456.785)), "123.456,79 €");
-        assert_eq!(eur(Some(-0.001)), "0,00 €");
-        assert_eq!(signed_eur(Some(1234.5)), "+1.234,50 €");
-        assert_eq!(signed_eur(Some(-12.0)), "-12,00 €");
-        assert_eq!(signed_pct(Some(4.6123)), "+4,61 %");
-        assert_eq!(signed_pct(Some(-0.004)), "0,00 %");
-        assert_eq!(signed_pct(Some(0.004)), "0,00 %");
-        assert_eq!(plain(Some(1234.5)), "1.234,50");
-        assert_eq!(eur(None), "–");
-    }
-}
