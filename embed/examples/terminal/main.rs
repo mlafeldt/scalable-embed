@@ -23,7 +23,7 @@ use std::io;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -149,12 +149,25 @@ impl App {
             {
                 self.on_key(key);
             }
-            while let Ok(reply) = self.replies.try_recv() {
-                self.handle(reply);
-            }
+            self.handle_replies()?;
             self.refresh_if_due(Instant::now());
         }
         Ok(())
+    }
+
+    /// Handles the replies that have arrived. Fails once the worker is gone,
+    /// which only a panic in its thread ends: no reply to what's outstanding
+    /// would come.
+    fn handle_replies(&mut self) -> io::Result<()> {
+        loop {
+            match self.replies.try_recv() {
+                Ok(reply) => self.handle(reply),
+                Err(TryRecvError::Empty) => return Ok(()),
+                Err(TryRecvError::Disconnected) => {
+                    return Err(io::Error::other("the worker thread panicked"));
+                }
+            }
+        }
     }
 
     fn busy(&self) -> bool {
@@ -728,6 +741,23 @@ mod tests {
             hints.spans.iter().all(|span| span.content != "r"),
             "no refresh hint"
         );
+    }
+
+    #[test]
+    fn ends_once_the_worker_is_gone() {
+        let (requests, _worker_requests) = mpsc::channel();
+        let (worker_replies, replies) = mpsc::channel();
+        let mut app = App::new(requests, replies);
+        app.refresh();
+        let reply = Reply::Failed(NextStep::Stop, "refused".to_string());
+        worker_replies.send(reply).expect("send");
+        assert!(app.handle_replies().is_ok());
+        assert_eq!(app.status, "Error: refused");
+
+        app.refresh();
+        drop(worker_replies);
+        assert!(app.busy());
+        assert!(app.handle_replies().is_err(), "not refreshing for good");
     }
 
     #[test]
