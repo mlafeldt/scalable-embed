@@ -16,6 +16,8 @@ pub struct Error {
     /// the connection broke or timed out after the response began, or the
     /// login issuer was unavailable for a session refresh.
     transient: bool,
+    /// What a failed connection came down to, from its error chain.
+    network_cause: Option<String>,
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -29,6 +31,7 @@ impl Error {
             http_status: None,
             graphql_errors: Vec::new(),
             transient: false,
+            network_cause: None,
         }
     }
 
@@ -98,6 +101,15 @@ impl Error {
     /// such as an HTTP error.
     pub fn graphql_errors(&self) -> &[GraphqlError] {
         &self.graphql_errors
+    }
+
+    /// What a request's failed connection came down to: the innermost cause
+    /// in its error chain, such as `operation timed out` or `Connection
+    /// refused (os error 61)`, where the message leads with what the request
+    /// was for. None unless the request couldn't be sent, or its response
+    /// broke off or timed out.
+    pub fn network_cause(&self) -> Option<&str> {
+        self.network_cause.as_deref()
     }
 }
 
@@ -177,19 +189,23 @@ impl From<anyhow::Error> for Error {
             .find_map(|cause| cause.downcast_ref::<GraphqlErrors>())
             .map(|errors| errors.errors.clone())
             .unwrap_or_default();
-        // Upstream classifies a response that breaks off as it reads the body
-        // as `internal_error`, as it does data that doesn't parse.
-        let transient = err.chain().any(|cause| {
-            cause.is::<IssuerUnavailable>()
-                || cause
+        let network_cause = (err.chain())
+            .any(|cause| {
+                cause
                     .downcast_ref::<reqwest::Error>()
                     .is_some_and(broke_off)
-        });
+            })
+            .then(|| err.root_cause().to_string());
+        // Upstream classifies a response that breaks off as it reads the body
+        // as `internal_error`, as it does data that doesn't parse.
+        let transient =
+            network_cause.is_some() || err.chain().any(|cause| cause.is::<IssuerUnavailable>());
         Self {
             retry_after,
             http_status,
             graphql_errors,
             transient,
+            network_cause,
             ..Self::new(
                 crate::machine::classify_error(&err).code,
                 crate::machine::user_error_message(&err),
@@ -558,12 +574,63 @@ mod tests {
             // Classified as upstream classifies it.
             assert_eq!(err.code(), "internal_error");
             assert_eq!(err.next_step(), NextStep::Retry, "{err}");
+            let cause = err.network_cause().expect("a network cause");
+            assert!(err.to_string().ends_with(cause), "{err}");
         }
         let garbled = read_body(head(9) + "not json!", false);
         assert_eq!(
             (garbled.code(), garbled.next_step()),
             ("internal_error", NextStep::Stop)
         );
+        assert_eq!(garbled.network_cause(), None);
+    }
+
+    /// The error sending a GraphQL request to `address` fails with, as
+    /// `graphql.rs` sends it, given up on after `timeout`.
+    fn send(address: std::net::SocketAddr, timeout: Duration) -> Error {
+        use anyhow::Context;
+
+        let client = reqwest::blocking::Client::builder()
+            .timeout(timeout)
+            .build()
+            .expect("client");
+        let err = (client.post(format!("http://{address}/graphql")).send())
+            .context("Failed to call GraphQL endpoint")
+            .expect_err("no response");
+        Error::from(err.context("query failed"))
+    }
+
+    #[test]
+    fn says_what_a_failed_connection_came_down_to() {
+        // A server that takes the request and never answers.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("connection");
+            std::thread::sleep(Duration::from_secs(1));
+            drop(stream);
+        });
+        let timed_out = send(address, Duration::from_millis(200));
+        server.join().expect("server");
+        assert_eq!(timed_out.code(), "network_error");
+        assert_eq!(timed_out.network_cause(), Some("operation timed out"));
+
+        // Nobody listening, which the OS words.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        drop(listener);
+        let refused = send(address, Duration::from_secs(2));
+        let cause = refused.network_cause().expect("a network cause");
+        assert!(cause.starts_with("Connection refused"), "{cause}");
+        assert!(refused.to_string().ends_with(cause), "{refused}");
+
+        // Errors that aren't a connection's have none.
+        let message = "GraphQL HTTP error 503 during BrokerPortfolio".to_string();
+        assert_eq!(
+            Error::from(anyhow::Error::new(http_error(message, 503))).network_cause(),
+            None
+        );
+        assert_eq!(Error::network("offline").network_cause(), None);
     }
 
     #[test]

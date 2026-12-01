@@ -154,11 +154,14 @@ reading and not for trading.
 For details, errors carry the code `sc --json` reports (`err.code()`), such as
 `no_session`, `rate_limited` or `network_error`, the wait a rate limit asked for
 (`err.retry_after()`), the HTTP status the GraphQL endpoint refused a request
-with (`err.http_status()`), and the backend's GraphQL errors
+with (`err.http_status()`), the backend's GraphQL errors
 (`err.graphql_errors()`), with each one's `message()`, `code()`
 (`extensions.code`), `validation_error_code()` (`validationErrors.errorCode`)
-and `json()`. Upstream assigns most codes by its commands' error messages, so a
-`query` of your own fails with few of them besides the session's:
+and `json()`, and what a failed connection came down to
+(`err.network_cause()`), such as `operation timed out`, where the message
+leads with what the request was for. Upstream assigns most codes by its
+commands' error messages, so a `query` of your own fails with few of them
+besides the session's:
 `invalid_input`, `network_error`, `rate_limited`, `backend_http_error` and
 `internal_error`, the last for GraphQL errors or `data` that doesn't fit your
 type.
