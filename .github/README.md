@@ -36,7 +36,7 @@ use std::sync::atomic::AtomicBool;
 use scalable_embed::{Client, LoginEvent, Options};
 use serde_json::json;
 
-let mut client = Client::new(Options::new(app_config_dir, "com.example.myapp"))?;
+let mut client = Client::new(Options::new(app_config_dir, "com.example.myapp")?)?;
 if !client.is_logged_in()? {
     let cancel = AtomicBool::new(false);                   // set it to cancel
     client.login(&cancel, |event| {
@@ -174,6 +174,11 @@ from the backend.
 - Use an app-specific `config_dir` and `keyring_service` so the app and the
   `sc` CLI never overwrite each other's session or signing key. The service
   also namespaces the Secure Enclave key when that backend is selected.
+- `Options::new` reads `config.toml` from `config_dir` as `sc` reads its own,
+  so upstream's settings, such as its `[trade_controls]`, apply to `run` and
+  `run_cli`. The signing key stays the app's to pick: a file that sets
+  `signing_key_backend` or `[auth.pkcs11]` fails `Options::new`. Change
+  `options.config` afterwards to override the file.
 - Calls block. In async UIs, run them on a blocking thread; calling them
   directly inside an async runtime panics. The example gives the client its
   own thread and polls for replies.

@@ -14,7 +14,7 @@ fn run_cli_runs_sc_commands_with_the_apps_name_and_storage() {
     if let Ok(args) = std::env::var(RUN_CLI_ARGS) {
         let args: Vec<String> = serde_json::from_str(&args).expect("child args");
         let dir = std::env::var_os(RUN_CLI_DIR).expect("child config dir");
-        let mut options = Options::new(dir, "test.scalable-embed");
+        let mut options = Options::new(dir, "test.scalable-embed").expect("options");
         options.config.auth.session_backend = SessionBackendPreference::File;
         scalable_cli::embed::run_cli(options, "app sc", args);
     }
@@ -22,8 +22,12 @@ fn run_cli_runs_sc_commands_with_the_apps_name_and_storage() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let dir = tmp.path().join("app-config");
     std::fs::create_dir(&dir).expect("config dir");
-    // `sc` would fail to load this; `run_cli` takes the app's config instead.
-    std::fs::write(dir.join("config.toml"), "not toml").expect("config file");
+    // The app's config.toml, as `sc` reads its own.
+    std::fs::write(
+        dir.join("config.toml"),
+        "[trade_controls]\nmax_order_notional = \"1000\"\n",
+    )
+    .expect("config file");
     let run = |args: &[&str]| -> Output {
         Command::new(std::env::current_exe().expect("test binary"))
             .args([RUN_CLI_TEST, "--exact", "--nocapture"])
@@ -47,6 +51,19 @@ fn run_cli_runs_sc_commands_with_the_apps_name_and_storage() {
     assert_eq!(envelope["error"]["code"], "no_session", "{envelope}");
     assert_eq!(json.status.code(), Some(20), "{json:?}");
 
+    let capabilities = run(&["capabilities", "--json"]);
+    let stdout = String::from_utf8_lossy(&capabilities.stdout);
+    let capabilities: Value = stdout
+        .lines()
+        .find_map(|line| serde_json::from_str(line).ok())
+        .unwrap_or_else(|| panic!("no JSON in {stdout}"));
+    let controls = &capabilities.get("data").unwrap_or(&capabilities)["local_trade_controls"];
+    assert_eq!(controls["max_order_notional"], "1000", "{capabilities}");
+    assert_eq!(
+        controls["max_order_notional_active"], true,
+        "{capabilities}"
+    );
+
     let human = run(&["whoami"]);
     let stderr = String::from_utf8_lossy(&human.stderr);
     assert!(stderr.contains("Error: No active session"), "{stderr}");
@@ -60,7 +77,7 @@ fn embed_client_uses_its_config_dir_and_pins_storage_locations() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let dir = tmp.path().join("app-config");
 
-    let mut options = Options::new(&dir, "test.scalable-embed");
+    let mut options = Options::new(&dir, "test.scalable-embed").expect("options");
     options.config.auth.session_backend = SessionBackendPreference::File;
     let mut client = Client::new(options).expect("client");
 
@@ -85,15 +102,15 @@ fn embed_client_uses_its_config_dir_and_pins_storage_locations() {
         .expect_err("no session yet");
     assert!(err.needs_login(), "{err}");
 
-    let same = Options::new(&dir, "test.scalable-embed");
+    let same = Options::new(&dir, "test.scalable-embed").expect("options");
     assert!(Client::new(same).is_ok(), "same locations are fine");
 
-    let other = Options::new(tmp.path().join("elsewhere"), "test.scalable-embed");
+    let other = Options::new(tmp.path().join("elsewhere"), "test.scalable-embed").expect("options");
     assert!(
         Client::new(other).is_err(),
         "different config_dir must be rejected"
     );
-    let other = Options::new(&dir, "test.other");
+    let other = Options::new(&dir, "test.other").expect("options");
     assert!(
         Client::new(other).is_err(),
         "different keyring_service must be rejected"

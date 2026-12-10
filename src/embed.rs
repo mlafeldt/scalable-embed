@@ -25,6 +25,7 @@ use clap::Parser;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+mod config_file;
 mod document;
 mod error;
 
@@ -147,6 +148,8 @@ pub struct Options {
     /// Keychain service name for the session secret and namespace for the
     /// Secure Enclave signing key, when those backends are selected.
     pub keyring_service: String,
+    /// What `config.toml` in `config_dir` sets, over the defaults. Change it
+    /// after `Options::new` to override the file.
     pub config: AppConfig,
 }
 
@@ -155,18 +158,19 @@ impl Options {
     /// `config_dir`. This is less secure than the official CLI on macOS, which
     /// keeps the signing key in the Secure Enclave. The Secure Enclave backend
     /// fails in unsigned builds with OSStatus -34018 (missing entitlement).
-    pub fn new(config_dir: impl Into<PathBuf>, keyring_service: impl Into<String>) -> Self {
-        Self {
-            config_dir: config_dir.into(),
+    ///
+    /// Reads `config.toml` from `config_dir` as the `sc` CLI reads its own,
+    /// such as its `[trade_controls]`, and fails on an invalid one. The
+    /// signing key stays the app's to pick: a file that sets
+    /// `signing_key_backend` or `[auth.pkcs11]` fails too.
+    pub fn new(config_dir: impl Into<PathBuf>, keyring_service: impl Into<String>) -> Result<Self> {
+        let config_dir = config_dir.into();
+        let config = config_file::load(&config_dir)?;
+        Ok(Self {
+            config_dir,
             keyring_service: keyring_service.into(),
-            config: AppConfig {
-                auth: RuntimeAuthConfig {
-                    signing_key_backend: DpopKeyBackend::File,
-                    ..RuntimeAuthConfig::default()
-                },
-                ..AppConfig::default()
-            },
-        }
+            config,
+        })
     }
 }
 

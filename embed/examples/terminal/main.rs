@@ -57,7 +57,7 @@ fn main() -> anyhow::Result<()> {
     // With files and a keychain entry of its own, apart from the `sc` CLI's.
     let home = std::env::home_dir().context("no home directory")?;
     let config_dir = home.join(".config/scalable-embed-example");
-    let mut options = Options::new(config_dir, "dev.example.scalable-embed");
+    let mut options = Options::new(config_dir, "dev.example.scalable-embed")?;
     if file_session {
         options.config.auth.session_backend = SessionBackendPreference::File;
     }
