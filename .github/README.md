@@ -178,7 +178,8 @@ from the backend.
   so upstream's settings, such as its `[trade_controls]`, apply to `run` and
   `run_cli`. The signing key stays the app's to pick: a file that sets
   `signing_key_backend` or `[auth.pkcs11]` fails `Options::new`. Change
-  `options.config` afterwards to override the file.
+  `options.config` afterwards to override the file, and clone the options for
+  each further `Client`, so they share one read of it.
 - Calls block. In async UIs, run them on a blocking thread; calling them
   directly inside an async runtime panics. The example gives the client its
   own thread and polls for replies.

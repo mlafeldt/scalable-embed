@@ -140,6 +140,9 @@ pub fn decode_response(operation_name: &str, body: &Value) -> Result<Value> {
     )?)
 }
 
+/// Where a `Client` or `run_cli` keeps its state, and its settings. Clone it
+/// for each further `Client`, so they share one read of `config.toml`.
+#[derive(Clone)]
 pub struct Options {
     /// Holds the session (file backend), signing key, broker context and
     /// confirmation stores. Use an app-specific directory so the app and the
