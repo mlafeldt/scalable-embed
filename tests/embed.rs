@@ -3,20 +3,20 @@ use std::process::{Command, Output};
 use scalable_cli::embed::{Client, Options, SessionBackendPreference};
 use serde_json::Value;
 
-const RUN_CLI_TEST: &str = "run_cli_runs_sc_commands_with_the_apps_name_and_storage";
+const RUN_CLI_TEST: &str = "run_cli_runs_sc_commands_with_the_apps_storage";
 const RUN_CLI_ARGS: &str = "SCALABLE_EMBED_TEST_RUN_CLI_ARGS";
 const RUN_CLI_DIR: &str = "SCALABLE_EMBED_TEST_RUN_CLI_DIR";
 
 // `run_cli` exits the process, so this test runs it in a child: this test
 // binary again, filtered to this test, with the arguments in the environment.
 #[test]
-fn run_cli_runs_sc_commands_with_the_apps_name_and_storage() {
+fn run_cli_runs_sc_commands_with_the_apps_storage() {
     if let Ok(args) = std::env::var(RUN_CLI_ARGS) {
         let args: Vec<String> = serde_json::from_str(&args).expect("child args");
         let dir = std::env::var_os(RUN_CLI_DIR).expect("child config dir");
         let mut options = Options::new(dir, "test.scalable-embed").expect("options");
         options.config.auth.session_backend = SessionBackendPreference::File;
-        scalable_cli::embed::run_cli(options, "app sc", args);
+        scalable_cli::embed::run_cli(options, args);
     }
 
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -36,11 +36,6 @@ fn run_cli_runs_sc_commands_with_the_apps_name_and_storage() {
             .output()
             .expect("child")
     };
-
-    let help = run(&["login", "--help"]);
-    let stdout = String::from_utf8_lossy(&help.stdout);
-    assert!(help.status.success(), "{help:?}");
-    assert!(stdout.contains("Usage: app sc login"), "{stdout}");
 
     let json = run(&["whoami", "--json"]);
     let stdout = String::from_utf8_lossy(&json.stdout);

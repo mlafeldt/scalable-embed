@@ -85,9 +85,9 @@ portfolio IDs most queries need, `query_as::<T>` deserializes the result into
 your own serde type, and `decimal` and `Timeframe` help write that type. The
 backend rate-limits requests (`RATE_LIMITED`), so fetch in one query what takes
 several commands, such as per-holding returns, which `broker quote` fetches one
-security at a time. Upstream's queries in `src/broker_queries.rs` show what the
-API offers. Upstream doesn't maintain your queries, so an API change breaks them
-without a failing test.
+security at a time. Upstream's queries, most in `src/broker_queries.rs` and
+`src/broker/`, show what the API offers. Upstream doesn't maintain your queries,
+so an API change breaks them without a failing test.
 
 `run` runs any `sc` command except `login` and returns its raw JSON;
 `run_as::<T>` deserializes it into your own serde type. Commands can read too,
@@ -109,11 +109,10 @@ enum Command {
 }
 
 // Never returns: it exits with sc's exit code.
-Command::Sc { args } => scalable_embed::run_cli(options, "myapp sc", args),
+Command::Sc { args } => scalable_embed::run_cli(options, args),
 ```
 
-Usage and help then read `myapp sc`, but upstream's help examples and hints
-still say `sc`, and `--version` prints `sc`'s.
+Its usage, help, hints and `--version` still say `sc`, as upstream writes them.
 
 ### Why reads and changes take different paths
 
@@ -149,7 +148,10 @@ reading and not for trading.
   its outcome before repeating it.
 - `Stop`: it fails the same way until the request, the account or the app's
   config changes, such as on a 4xx, GraphQL errors, invalid input or `data`
-  that doesn't fit your type. Show the error instead of retrying.
+  that doesn't fit your type. Show the error instead of retrying. It is also
+  the step when a session refresh found the session replaced by another login
+  with another identity or mode (`session_changed`), since a retry would run
+  with that session.
 
 For details, errors carry the code `sc --json` reports (`err.code()`), such as
 `no_session`, `rate_limited` or `network_error`, the wait a rate limit asked for
@@ -223,12 +225,11 @@ of upstream's `README.md`. Changes to upstream files are limited to these hooks:
 
 | File | Change |
 | --- | --- |
-| `Cargo.toml` | `channel-prod` is a default feature (the public repo has no `build.rs` for the dev channel) |
 | `src/lib.rs` | declares `pub mod embed`; `run()` delegates to `run_with()`, which takes the arguments and config for `run_cli`; the update notice after login skips embedded runs |
 | `src/auth.rs` | device-code login split with a prompt callback; response fields and progress sink crate-visible for the embedding adapter; a session refresh's unavailable issuer raises `embed`'s typed error around upstream's |
 | `src/config.rs` | config dir honors the embedder's override |
 | `src/session.rs` | keyring service honors the embedder's override |
-| `src/dpop/secure_enclave.rs` | two label overrides; namespace construction lives in `embed` |
+| `src/platform/dpop/secure_enclave.rs` | two label overrides; namespace construction lives in `embed` |
 | `src/graphql.rs` | errors raise `embed`'s typed ones, each with upstream's message: a 429 with the `Retry-After` seconds, any other HTTP error with its status, a response's `errors` with the errors; a response body decodes for `embed` as a call's does |
 
 `AGENTS.md` holds the rule that keeps it that way.

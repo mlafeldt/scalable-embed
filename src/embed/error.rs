@@ -130,7 +130,9 @@ pub enum NextStep {
     /// Don't repeat it as it is: it fails the same way until the request, the
     /// account or the app's config changes. Such as a 4xx, GraphQL errors,
     /// invalid input, `data` that doesn't fit your type, a trade control, or
-    /// a cancelled login.
+    /// a cancelled login. Also when a session refresh found the session
+    /// replaced by another login with another identity or mode
+    /// (`session_changed`): repeated, the call would run with that session.
     Stop,
 }
 
@@ -514,7 +516,8 @@ mod tests {
         let offline = anyhow::anyhow!("dns error").context("Failed to call GraphQL endpoint");
         assert_eq!(next(offline), NextStep::Retry);
         assert_eq!(next(http(503)), NextStep::Retry);
-        let locked = crate::dpop::map_secure_enclave_signing_error(-25308, "OSStatus -25308");
+        let locked =
+            crate::platform::dpop::map_secure_enclave_signing_error(-25308, "OSStatus -25308");
         assert_eq!(next(locked), NextStep::Retry);
         let unsaved = anyhow::anyhow!("disk full");
         let unsaved = crate::auth::refresh_retryable_with_error("session not saved", unsaved);
@@ -528,6 +531,8 @@ mod tests {
         assert_eq!(mutation.next_step(), NextStep::Stop);
         let cancelled = Error::new("login_cancelled", "login cancelled");
         assert_eq!(cancelled.next_step(), NextStep::Stop);
+        let changed = anyhow::Error::new(crate::session::SessionChanged);
+        assert_eq!(next(changed), NextStep::Stop);
     }
 
     /// The error reading a GraphQL response's body fails with, as `graphql.rs`

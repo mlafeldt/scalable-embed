@@ -39,7 +39,7 @@ pub use crate::config::{
     TradeControlsConfig,
 };
 use crate::config::{EnvConfig, TargetEnv};
-use crate::dpop::DpopRuntimeOptions;
+use crate::platform::dpop::DpopRuntimeOptions;
 use crate::session::{Session, SessionManager};
 
 /// Config dir and keyring service, set by the first `Client::new`.
@@ -103,18 +103,18 @@ pub(crate) fn embedded() -> bool {
 /// Runs an `sc` command as the CLI does, with its terminal output, prompts,
 /// `--json` envelope and exit codes, but with the app's storage and config, so
 /// an app can offer the whole CLI as a subcommand, e.g. `myapp sc login`.
-/// `bin_name` stands in for `sc` in usage and help, e.g. `"myapp sc"`, and
-/// `args` are the arguments after it, e.g. `["login"]`.
+/// `args` are the arguments after `sc`, e.g. `["login"]`. Usage, help and
+/// hints still say `sc`.
 ///
 /// Never returns: it exits the process with `sc`'s exit code. Storage is
 /// process-wide: once `Client::new` or this sets it, the other must pass the
 /// same `config_dir` and `keyring_service`.
-pub fn run_cli<I, T>(options: Options, bin_name: &str, args: I) -> !
+pub fn run_cli<I, T>(options: Options, args: I) -> !
 where
     I: IntoIterator<Item = T>,
     T: Into<OsString>,
 {
-    let argv = std::iter::once(OsString::from(bin_name))
+    let argv = std::iter::once(OsString::from(crate::platform::EXECUTABLE_NAME))
         .chain(args.into_iter().map(Into::into))
         .collect();
     let result = set_storage(options.config_dir, options.keyring_service)
@@ -294,6 +294,7 @@ impl Client {
             active.env,
             &active.env_cfg,
             &mut active.session,
+            active.access_context,
             &active.dpop_options,
             portfolio_id,
         )?;
@@ -328,24 +329,27 @@ impl Client {
             }
         };
         let mut active = self.active_session()?;
-        Ok(crate::session_refresh::execute_with_refresh_retry(
-            &mut self.session_manager,
-            active.env,
-            &active.env_cfg,
-            &mut active.session,
-            &active.dpop_options,
-            |token| {
-                crate::graphql::execute_graphql(
-                    &active.env_cfg.graphql_url,
-                    token,
-                    query,
-                    &variables,
-                    Some(operation_name),
-                    active.access_context,
-                    &active.dpop_options,
-                )
-            },
-        )?)
+        Ok(
+            crate::identity::session_refresh::execute_with_refresh_retry(
+                &mut self.session_manager,
+                active.env,
+                &active.env_cfg,
+                &mut active.session,
+                active.access_context,
+                &active.dpop_options,
+                |token| {
+                    crate::graphql::execute_graphql(
+                        &active.env_cfg.graphql_url,
+                        token,
+                        query,
+                        &variables,
+                        Some(operation_name),
+                        active.access_context,
+                        &active.dpop_options,
+                    )
+                },
+            )?,
+        )
     }
 
     /// Like `query`, but deserializes the `data` into your own type. For
@@ -361,7 +365,7 @@ impl Client {
 
     /// Loads the session, refreshing it if needed, as commands do.
     fn active_session(&mut self) -> Result<ActiveSession> {
-        let env = crate::resolve_active_env(&self.session_manager)?;
+        let env = crate::active_session::resolve_active_env(&self.session_manager)?;
         let env_cfg = crate::channel::current_env_config();
         let dpop_options = crate::channel::current_dpop_runtime_options(&self.config);
         let loaded = crate::active_session::load_active_session(
