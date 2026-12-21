@@ -234,6 +234,17 @@ of upstream's `README.md`. Changes to upstream files are limited to these hooks:
 
 `AGENTS.md` holds the rule that keeps it that way.
 
+## Versioning
+
+The version of `scalable-embed` encodes the upstream release it is built on in
+its second component: `0.MAJOR_MINOR_PATCH.x`, with upstream's minor and patch
+padded to two digits. Upstream `v1.4.0` maps to `0.10400.x`, and `v1.12.3` would
+map to `0.11203.x`.
+
+The last component is the fork's own patch version, not upstream's. It counts
+the fork's releases on the same upstream release and restarts at 0 with the next
+one.
+
 ## Syncing with upstream
 
 `main` is upstream's releases plus the fork's commits. Upstream publishes one
@@ -244,5 +255,7 @@ depends on them.
 ```bash
 git fetch upstream --tags
 git merge vX.Y.Z
+# Set the version in embed/Cargo.toml to 0.<XYYZZ>.0, see "Versioning"
 cargo test
+(cd embed && cargo test)
 ```
