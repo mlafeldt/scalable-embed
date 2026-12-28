@@ -67,8 +67,7 @@ impl Error {
     /// What an app can do about it, so it needn't tell that from the code,
     /// the HTTP status and the GraphQL errors itself. It follows upstream's
     /// classification, which a release can change as upstream learns which
-    /// errors time fixes. To tell which part of a query failed, go by
-    /// `graphql_errors()` and their paths.
+    /// errors time fixes.
     pub fn next_step(&self) -> NextStep {
         match self.code {
             _ if self.needs_login() => NextStep::Login,
@@ -180,9 +179,9 @@ impl GraphqlError {
             .or_else(|| error_code(&self.0["extensions"]["validationErrors"]))
     }
 
-    /// Its `path`: the field that failed, from the root, as names and list
-    /// indices, such as `["account", "brokerPortfolio", "moreTransactions"]`.
-    /// None for an error at no field, such as one about the whole document.
+    /// Its `path` as the backend sent it, if a list. GraphQL means it to name
+    /// the field that failed, but errors from Scalable's broker queries have
+    /// come without one, or with an error message in it instead.
     pub fn path(&self) -> Option<&[Value]> {
         self.0["path"].as_array().map(Vec::as_slice)
     }
@@ -416,7 +415,6 @@ mod tests {
                 "errorType": "DataFetchingException",
                 "extensions": {"classification": "DataFetchingException", "code": "BAD_REQUEST"},
                 "message": "Transaction with ID tx-1 not found",
-                "path": ["transaction"],
                 "validationErrors": {"errorCode": "TransactionNotFound"}
             },
             {
@@ -438,14 +436,17 @@ mod tests {
         assert_eq!(found.message(), Some("Transaction with ID tx-1 not found"));
         assert_eq!(found.code(), Some("BAD_REQUEST"));
         assert_eq!(found.validation_error_code(), Some("TransactionNotFound"));
-        assert_eq!(found.path(), Some(&[serde_json::json!("transaction")][..]));
         assert_eq!(found.json()["errorType"], "DataFetchingException");
         assert_eq!(found.json(), &errors[0]);
         assert_eq!(
             (empty.message(), empty.code(), empty.validation_error_code()),
             (None, Some("BAD_REQUEST"), None)
         );
-        assert_eq!(empty.path(), None);
+        assert_eq!((found.path(), empty.path()), (None, None));
+        // A path in GraphQL's shape, as upstream's order code reads one.
+        let at_order = Error::from(refused(serde_json::json!([{"path": ["placeOrder"]}])));
+        let placed = serde_json::json!("placeOrder");
+        assert_eq!(at_order.graphql_errors()[0].path(), Some(&[placed][..]));
         let plain = anyhow::anyhow!("GraphQL returned errors for TransactionDetails");
         assert!(Error::from(plain).graphql_errors().is_empty());
 
