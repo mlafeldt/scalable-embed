@@ -263,8 +263,10 @@ depends on them.
 
 ```bash
 git fetch upstream --tags
-git merge vX.Y.Z
+git merge --no-commit --no-ff vX.Y.Z
+# Resolve conflicts and adapt the fork to the release
 # Set the version in embed/Cargo.toml to 0.<XYYZZ>.0, see "Versioning"
-cargo test
-(cd embed && cargo test)
+cargo fmt && cargo test --locked
+(cd embed && cargo fmt && cargo test)
+git commit
 ```
