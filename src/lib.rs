@@ -701,6 +701,7 @@ fn run_human_command(
         }
         Commands::Logout(_) => {
             cleanup_local_artifacts_on_logout_best_effort();
+            let _refresh = crate::embed::logout_lock()?;
             if let Some(stored) = session_manager.load_active()? {
                 if stored.env == crate::channel::current_env() {
                     let env_cfg = crate::channel::current_env_config();
@@ -869,6 +870,7 @@ fn run_machine_command(
         Commands::Login(_) => bail!("`login` does not support --json in this version"),
         Commands::Logout(_) => {
             cleanup_local_artifacts_on_logout_best_effort();
+            let _refresh = crate::embed::logout_lock()?;
             if let Some(stored) = session_manager.load_active()? {
                 if stored.env == crate::channel::current_env() {
                     let env_cfg = crate::channel::current_env_config();

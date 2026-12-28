@@ -154,9 +154,10 @@ reading and not for trading.
   `data` that doesn't fit your type. Show the error instead of retrying. It is
   also the step when a session refresh found the session replaced by another
   login with another identity or mode (`session_changed`), since a retry would
-  run with that session, and when another trade operation was active as a
-  trade was confirmed (`trade_submission_busy`): find out how it ended before
-  confirming again.
+  run with that session, when a logout left the session that another login
+  saved meanwhile (`logout_superseded`), since a retry would end that login,
+  and when another trade operation was active as a trade was confirmed
+  (`trade_submission_busy`): find out how it ended before confirming again.
 
 `next_step()` follows upstream's classification, which a release can change as
 upstream learns which errors time fixes.
@@ -233,7 +234,7 @@ of upstream's `README.md`. Changes to upstream files are limited to these hooks:
 
 | File | Change |
 | --- | --- |
-| `src/lib.rs` | declares `pub mod embed`; `run()` delegates to `run_with()`, which takes the arguments and config for `run_cli`; the update notice after login skips embedded runs |
+| `src/lib.rs` | declares `pub mod embed`; `run()` delegates to `run_with()`, which takes the arguments and config for `run_cli`; the update notice after login skips embedded runs; `logout` holds `embed`'s lock from reading the session to deleting it, so no token refresh saves one meanwhile |
 | `src/auth.rs` | device-code login split with a prompt callback; response fields and progress sink crate-visible for the embedding adapter; a session refresh's unavailable issuer raises `embed`'s typed error around upstream's |
 | `src/config.rs` | config dir honors the embedder's override |
 | `src/session.rs` | keyring service honors the embedder's override |

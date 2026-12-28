@@ -28,12 +28,15 @@ use serde_json::Value;
 mod config_file;
 mod document;
 mod error;
+mod logout;
 
 pub use error::{Error, GraphqlError, NextStep, Result};
 pub(crate) use error::{http_error, issuer_unavailable, rate_limited};
+pub(crate) use logout::lock as logout_lock;
 
 use crate::auth::{DeviceCodeResponse, LoginProgressSink};
 pub use crate::broker_context::BrokerContext;
+use crate::cli::Commands;
 pub use crate::config::{
     AppConfig, DpopKeyBackend, Pkcs11Config, RuntimeAuthConfig, SessionBackendPreference,
     TradeControlsConfig,
@@ -241,7 +244,12 @@ impl Client {
         )
     }
 
-    /// Revokes tokens and deletes local session state, like `sc logout`.
+    /// Logs out like `sc logout`: tries to revoke the session's tokens and
+    /// deletes local session state. Leaves no session behind if it succeeds,
+    /// as it waits for a token refresh that another `Client` has under way.
+    /// If another login saves a session once this has read the old one, that
+    /// session stays, and this fails with code `logout_superseded`.
+    /// `run(["logout"])` does the same.
     pub fn logout(&mut self) -> Result<()> {
         self.run(["logout"]).map(drop)
     }
@@ -264,16 +272,18 @@ impl Client {
     {
         let argv = std::iter::once(OsString::from("sc")).chain(args.into_iter().map(Into::into));
         let crate::cli::Cli { command } = crate::cli::Cli::try_parse_from(argv)?;
-        // Upstream's `login` prints its prompt to the terminal.
-        if matches!(command, crate::cli::Commands::Login(_)) {
-            return Err(Error::invalid_input("run: use Client::login to log in"));
+        match crate::normalize_command(command)? {
+            // Upstream's `login` prints its prompt to the terminal.
+            Commands::Login(_) => Err(Error::invalid_input("run: use Client::login to log in")),
+            logout @ Commands::Logout(_) => {
+                logout::run(logout, &self.config, &mut self.session_manager)
+            }
+            command => Ok(crate::run_machine_command(
+                command,
+                &self.config,
+                &mut self.session_manager,
+            )?),
         }
-        let command = crate::normalize_command(command)?;
-        Ok(crate::run_machine_command(
-            command,
-            &self.config,
-            &mut self.session_manager,
-        )?)
     }
 
     /// Like `run`, but deserializes the result into your own type.

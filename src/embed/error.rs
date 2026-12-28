@@ -58,8 +58,9 @@ impl Error {
     }
 
     /// The code `sc --json` reports in `error.code`, such as `no_session`,
-    /// `rate_limited`, `network_error` or `invalid_input`. A login stopped
-    /// by its `cancel` flag has code `login_cancelled`.
+    /// `rate_limited`, `network_error` or `invalid_input`. Two codes are the
+    /// fork's own: `login_cancelled` for a login stopped by its `cancel` flag,
+    /// and `logout_superseded` for a logout that left another login's session.
     pub fn code(&self) -> &'static str {
         self.code
     }
@@ -145,6 +146,8 @@ pub enum NextStep {
     /// control, or a cancelled login. Also when a session refresh found the
     /// session replaced by another login with another identity or mode
     /// (`session_changed`): repeated, the call would run with that session.
+    /// When a logout left the session that another login saved meanwhile
+    /// (`logout_superseded`): repeated, it would end that login.
     /// And when another trade operation was active as a trade was confirmed
     /// (`trade_submission_busy`): find out how it ended before confirming
     /// again.
