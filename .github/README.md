@@ -142,16 +142,17 @@ reading and not for trading.
 - `Wait(after)`: the backend rate-limited the request, and asked to wait
   `after` if it said how long.
 - `Retry`: the network or the backend failed (a network error, a response
-  cut off or timed out, or a 5xx), the login issuer was unavailable for a
-  session refresh, or the Mac is locked, so the same request may succeed
-  later. A command that changes the account may have gone through, so check
-  its outcome before repeating it.
+  cut off or timed out, a 5xx, or a read it answered with an
+  `INTERNAL_SERVER_ERROR`, `backend_graphql_error`), the login issuer was
+  unavailable for a session refresh, or the Mac is locked, so the same request
+  may succeed later. A command that changes the account may have gone through,
+  so check its outcome before repeating it.
 - `Stop`: it fails the same way until the request, the account or the app's
-  config changes, such as on a 4xx, GraphQL errors, invalid input or `data`
-  that doesn't fit your type. Show the error instead of retrying. It is also
-  the step when a session refresh found the session replaced by another login
-  with another identity or mode (`session_changed`), since a retry would run
-  with that session.
+  config changes, such as on a 4xx, other GraphQL errors, invalid input or
+  `data` that doesn't fit your type. Show the error instead of retrying. It is
+  also the step when a session refresh found the session replaced by another
+  login with another identity or mode (`session_changed`), since a retry would
+  run with that session.
 
 For details, errors carry the code `sc --json` reports (`err.code()`), such as
 `no_session`, `rate_limited` or `network_error`, the wait a rate limit asked for
@@ -164,9 +165,9 @@ and `json()`, and what a failed connection came down to
 leads with what the request was for. Upstream assigns most codes by its
 commands' error messages, so a `query` of your own fails with few of them
 besides the session's:
-`invalid_input`, `network_error`, `rate_limited`, `backend_http_error` and
-`internal_error`, the last for GraphQL errors or `data` that doesn't fit your
-type.
+`invalid_input`, `network_error`, `rate_limited`, `backend_http_error`,
+`backend_graphql_error` and `internal_error`, the last for other GraphQL errors
+or `data` that doesn't fit your type.
 
 `decode_response` gives what `query` returns when the backend answers with a
 GraphQL response body: its `data`, or the error its `errors` fail it with. A
@@ -230,7 +231,7 @@ of upstream's `README.md`. Changes to upstream files are limited to these hooks:
 | `src/config.rs` | config dir honors the embedder's override |
 | `src/session.rs` | keyring service honors the embedder's override |
 | `src/platform/dpop/secure_enclave.rs` | two label overrides; namespace construction lives in `embed` |
-| `src/graphql.rs` | errors raise `embed`'s typed ones, each with upstream's message: a 429 with the `Retry-After` seconds, any other HTTP error with its status, a response's `errors` with the errors; a response body decodes for `embed` as a call's does |
+| `src/graphql.rs` | HTTP errors raise `embed`'s typed ones, each with upstream's message: a 429 with the `Retry-After` seconds, any other with its status; a read the backend failed keeps the response's `errors`, as upstream's other GraphQL errors do; a response body decodes for `embed` as a call's does |
 
 `AGENTS.md` holds the rule that keeps it that way.
 

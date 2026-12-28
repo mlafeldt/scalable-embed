@@ -30,7 +30,7 @@ mod document;
 mod error;
 
 pub use error::{Error, GraphqlError, NextStep, Result};
-pub(crate) use error::{graphql_errors, http_error, issuer_unavailable, rate_limited};
+pub(crate) use error::{http_error, issuer_unavailable, rate_limited};
 
 use crate::auth::{DeviceCodeResponse, LoginProgressSink};
 pub use crate::broker_context::BrokerContext;
@@ -134,9 +134,11 @@ where
 /// its `errors` fail it with. So a stand-in for `Client` in your tests can
 /// answer with responses recorded from the backend.
 pub fn decode_response(operation_name: &str, body: &Value) -> Result<Value> {
+    // A query, as `query` sends no other operation.
     Ok(crate::graphql::decode_graphql_body(
         &body.to_string(),
         Some(operation_name),
+        "query",
     )?)
 }
 
@@ -229,11 +231,11 @@ impl Client {
         result?;
         crate::cleanup_broker_context_best_effort();
         Ok(
-            crate::broker_commands::bootstrap_broker_context_after_login(
+            crate::broker::portfolios::context::bootstrap_broker_context_after_login(
                 &mut self.session_manager,
                 env,
                 &env_cfg,
-                &dpop_options,
+                &self.config,
             )
             .ok(),
         )
@@ -289,13 +291,13 @@ impl Client {
     /// login.
     pub fn broker_ids(&mut self, portfolio_id: Option<&str>) -> Result<BrokerIds> {
         let mut active = self.active_session()?;
-        let ids = crate::broker_shared::resolve_broker_ids(
+        let ids = crate::broker::portfolios::resolve_broker_ids(
             &mut self.session_manager,
             active.env,
             &active.env_cfg,
             &mut active.session,
             active.access_context,
-            &active.dpop_options,
+            &self.config,
             portfolio_id,
         )?;
         Ok(BrokerIds {

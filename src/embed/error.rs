@@ -71,7 +71,9 @@ impl Error {
             _ if self.needs_login() => NextStep::Login,
             "rate_limited" => NextStep::Wait(self.retry_after),
             _ if self.transient => NextStep::Retry,
-            "network_error" | "refresh_retryable" | "device_locked" => NextStep::Retry,
+            "network_error" | "refresh_retryable" | "device_locked" | "backend_graphql_error" => {
+                NextStep::Retry
+            }
             "backend_http_error" if matches!(self.http_status, Some(500..=599)) => NextStep::Retry,
             _ => NextStep::Stop,
         }
@@ -122,16 +124,17 @@ pub enum NextStep {
     /// long its `Retry-After` asked to wait; without one, wait generously.
     Wait(Option<Duration>),
     /// Try again later: the network or the backend failed (a network error,
-    /// a response cut off or timed out, or a 5xx), the login issuer was
+    /// a response cut off or timed out, a 5xx, or a read it answered with an
+    /// `INTERNAL_SERVER_ERROR`, `backend_graphql_error`), the login issuer was
     /// unavailable, the Mac is locked, or a session refresh needs repeating.
     /// A command that changes the account may have gone through before the
     /// network or the backend failed, so check its outcome before repeating it.
     Retry,
     /// Don't repeat it as it is: it fails the same way until the request, the
-    /// account or the app's config changes. Such as a 4xx, GraphQL errors,
-    /// invalid input, `data` that doesn't fit your type, a trade control, or
-    /// a cancelled login. Also when a session refresh found the session
-    /// replaced by another login with another identity or mode
+    /// account or the app's config changes. Such as a 4xx, other GraphQL
+    /// errors, invalid input, `data` that doesn't fit your type, a trade
+    /// control, or a cancelled login. Also when a session refresh found the
+    /// session replaced by another login with another identity or mode
     /// (`session_changed`): repeated, the call would run with that session.
     Stop,
 }
@@ -187,10 +190,7 @@ impl From<anyhow::Error> for Error {
             (cause.downcast_ref::<HttpError>().map(|http| http.status))
                 .or_else(|| cause.downcast_ref::<RateLimited>().map(|_| 429))
         });
-        let graphql_errors = (err.chain())
-            .find_map(|cause| cause.downcast_ref::<GraphqlErrors>())
-            .map(|errors| errors.errors.clone())
-            .unwrap_or_default();
+        let graphql_errors = response_errors(&err);
         let network_cause = (err.chain())
             .any(|cause| {
                 cause
@@ -213,6 +213,23 @@ impl From<anyhow::Error> for Error {
                 crate::machine::user_error_message(&err),
             )
         }
+    }
+}
+
+/// The errors of the GraphQL response that failed `err`, from the error
+/// upstream raises it with: one it refused, or a read the backend failed.
+fn response_errors(err: &anyhow::Error) -> Vec<GraphqlError> {
+    use crate::graphql::{GraphqlApplicationError, GraphqlReadServerError};
+    let errors = err.chain().find_map(|cause| {
+        if let Some(refused) = cause.downcast_ref::<GraphqlApplicationError>() {
+            return Some(&refused.errors);
+        }
+        (cause.downcast_ref::<GraphqlReadServerError>()).map(|failed| &failed.1)
+    });
+    match errors {
+        Some(Value::Array(items)) => items.iter().cloned().map(GraphqlError).collect(),
+        Some(other) => vec![GraphqlError(other.clone())],
+        None => Vec::new(),
     }
 }
 
@@ -279,36 +296,6 @@ impl fmt::Display for HttpError {
 }
 
 impl std::error::Error for HttpError {}
-
-/// A GraphQL response's errors, which `graphql.rs` raises beside its message,
-/// so `Error::graphql_errors` needn't read them back out of the text. Its
-/// message is upstream's, which upstream classifies by.
-#[derive(Debug)]
-pub(crate) struct GraphqlErrors {
-    message: String,
-    errors: Vec<GraphqlError>,
-}
-
-/// The hook `graphql.rs` raises a response's `errors` with: upstream's
-/// `message`, and the `errors` value, a list of error objects.
-pub(crate) fn graphql_errors(message: String, errors: Value) -> GraphqlErrors {
-    let errors = match errors {
-        Value::Array(items) => items,
-        other => vec![other],
-    };
-    GraphqlErrors {
-        message,
-        errors: errors.into_iter().map(GraphqlError).collect(),
-    }
-}
-
-impl fmt::Display for GraphqlErrors {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for GraphqlErrors {}
 
 /// The login issuer's metadata or signing keys being unavailable as a session
 /// refresh starts, which `auth.rs` raises around upstream's error, so the
@@ -388,8 +375,17 @@ mod tests {
 
         let limited = anyhow::Error::new(rate_limited("RATE_LIMITED".to_string(), None));
         assert_eq!(Error::from(limited).http_status(), Some(429));
-        let refused = graphql_errors(String::new(), serde_json::json!([]));
-        assert_eq!(Error::from(anyhow::Error::new(refused)).http_status(), None);
+        let refused = refused(serde_json::json!([]));
+        assert_eq!(Error::from(refused).http_status(), None);
+    }
+
+    /// The error a query fails with when the backend answers it with `errors`,
+    /// as `graphql.rs` decodes the response.
+    fn refused(errors: Value) -> anyhow::Error {
+        let body = serde_json::json!({"errors": errors}).to_string();
+        let query = "query TransactionDetails { transaction { id } }";
+        crate::graphql::decode_graphql_body(&body, Some("TransactionDetails"), query)
+            .expect_err("refused")
     }
 
     #[test]
@@ -408,15 +404,11 @@ mod tests {
                 "validationErrors": {}
             }
         ]);
-        let message = "GraphQL returned errors for TransactionDetails (code: BAD_REQUEST)";
-        let err = anyhow::Error::new(graphql_errors(message.to_string(), errors.clone()));
-        let err = Error::from(err.context("query failed"));
-        // Classified and worded as upstream's message alone was.
-        let plain = Error::from(anyhow::anyhow!(message).context("query failed"));
+        let err = Error::from(refused(errors.clone()).context("query failed"));
         assert_eq!(err.code(), "internal_error");
         assert_eq!(
-            (err.code(), err.to_string()),
-            (plain.code(), plain.to_string())
+            err.to_string(),
+            "query failed: GraphQL returned errors for TransactionDetails (code: BAD_REQUEST)"
         );
 
         let [found, empty] = err.graphql_errors() else {
@@ -431,16 +423,25 @@ mod tests {
             (empty.message(), empty.code(), empty.validation_error_code()),
             (None, Some("BAD_REQUEST"), None)
         );
-        assert!(plain.graphql_errors().is_empty());
+        let plain = anyhow::anyhow!("GraphQL returned errors for TransactionDetails");
+        assert!(Error::from(plain).graphql_errors().is_empty());
+
+        // A read the backend failed, which upstream raises as another error.
+        let errors = serde_json::json!([
+            {"message": "Internal Server Error", "extensions": {"code": "INTERNAL_SERVER_ERROR"}}
+        ]);
+        let err = Error::from(refused(errors.clone()));
+        assert_eq!(err.code(), "backend_graphql_error");
+        let [failed] = err.graphql_errors() else {
+            panic!("one error: {:?}", err.graphql_errors());
+        };
+        assert_eq!(failed.json(), &errors[0]);
     }
 
     #[test]
     fn reads_validation_error_codes_where_upstream_does() {
         let code = |error| {
-            let err = Error::from(anyhow::Error::new(graphql_errors(
-                "GraphQL returned errors".to_string(),
-                error,
-            )));
+            let err = Error::from(refused(error));
             (err.graphql_errors().iter())
                 .map(|error| error.validation_error_code().map(str::to_owned))
                 .collect::<Vec<_>>()
@@ -525,8 +526,9 @@ mod tests {
 
         assert_eq!(next(http(400)), NextStep::Stop);
         let errors = serde_json::json!([{"message": "Transaction with ID tx-1 not found"}]);
-        let refused = graphql_errors("GraphQL returned errors".to_string(), errors);
-        assert_eq!(next(anyhow::Error::new(refused)), NextStep::Stop);
+        assert_eq!(next(refused(errors)), NextStep::Stop);
+        let errors = serde_json::json!([{"extensions": {"code": "INTERNAL_SERVER_ERROR"}}]);
+        assert_eq!(next(refused(errors)), NextStep::Retry);
         let mutation = Error::invalid_input("query: mutations aren't allowed");
         assert_eq!(mutation.next_step(), NextStep::Stop);
         let cancelled = Error::new("login_cancelled", "login cancelled");
