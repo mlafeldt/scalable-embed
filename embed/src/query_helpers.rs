@@ -29,17 +29,20 @@ pub fn decimal<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Raw {
-        Number(f64),
+        // Not an `f64`: `sc` builds serde_json with `arbitrary_precision`,
+        // under which a number, such as one spelled `1234.50`, can reach
+        // `untagged` in a form that only serde_json's own type reads.
+        Number(serde_json::Number),
         Text(String),
     }
     let value = match Option::<Raw>::deserialize(deserializer)? {
         None => return Ok(None),
-        Some(Raw::Number(n)) => n,
-        Some(Raw::Text(s)) => s.trim().parse::<f64>().map_err(serde::de::Error::custom)?,
+        Some(Raw::Number(n)) => n.as_f64(),
+        Some(Raw::Text(s)) => Some(s.trim().parse().map_err(serde::de::Error::custom)?),
     };
-    if !value.is_finite() {
-        return Err(serde::de::Error::custom("expected a finite decimal"));
-    }
+    let value = value
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| serde::de::Error::custom("expected a finite decimal"))?;
     Ok(Some(value))
 }
 
@@ -77,6 +80,28 @@ mod tests {
     }
 
     #[test]
+    fn reads_a_number_however_it_is_spelled() {
+        for (text, number) in [
+            ("1234.5", 1234.5),
+            ("1234.50", 1234.5),
+            ("0.0000052", 0.0000052),
+            ("5.0E-4", 0.0005),
+            ("1e2", 100.0),
+            ("-7", -7.0),
+        ] {
+            let json = format!(r#"{{"timeframe": "MAX", "value": {text}}}"#);
+            let parsed: Return = serde_json::from_str(&json).expect(text);
+            assert_eq!(parsed.value, Some(number), "{text}");
+            // As `Client::query_as` reads it.
+            assert_eq!(
+                parse(serde_json::from_str(&json).expect(text)),
+                parsed,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn rejects_non_finite_decimals() {
         for value in ["NaN", "inf", "-inf", "Infinity", "1e999"] {
             assert!(
@@ -85,6 +110,9 @@ mod tests {
                 "accepted {value}"
             );
         }
+        // As a number, which `arbitrary_precision` reads as it is spelled.
+        serde_json::from_str::<Return>(r#"{"timeframe": "MAX", "value": 1e999}"#)
+            .expect_err("accepted the number 1e999");
     }
 
     #[test]
