@@ -142,25 +142,34 @@ reading and not for trading.
 - `Wait(after)`: the backend rate-limited the request, and asked to wait
   `after` if it said how long.
 - `Retry`: the network or the backend failed (a network error, a response
-  cut off or timed out, a 5xx, or a read it answered with an
-  `INTERNAL_SERVER_ERROR`, `backend_graphql_error`), the login issuer was
-  unavailable for a session refresh, or the Mac is locked, so the same request
-  may succeed later. A command that changes the account may have gone through,
-  so check its outcome before repeating it.
+  cut off or timed out, a 5xx, a read it answered with an
+  `INTERNAL_SERVER_ERROR`, `backend_graphql_error`, or a retirement overview in
+  a shape upstream doesn't expect), the login issuer was unavailable for a
+  session refresh, the Mac is locked, or another trade operation was active as
+  `broker trade reset` ran, so the same request may succeed later. A command
+  that changes the account may have gone through, so check its outcome before
+  repeating it.
 - `Stop`: it fails the same way until the request, the account or the app's
   config changes, such as on a 4xx, other GraphQL errors, invalid input or
   `data` that doesn't fit your type. Show the error instead of retrying. It is
   also the step when a session refresh found the session replaced by another
   login with another identity or mode (`session_changed`), since a retry would
-  run with that session.
+  run with that session, and when another trade operation was active as a
+  trade was confirmed (`trade_submission_busy`): find out how it ended before
+  confirming again.
+
+`next_step()` follows upstream's classification, which a release can change as
+upstream learns which errors time fixes. To tell what failed, such as whether
+only one part of a query did, go by the GraphQL errors and their `path()`, which
+say what the backend answered.
 
 For details, errors carry the code `sc --json` reports (`err.code()`), such as
 `no_session`, `rate_limited` or `network_error`, the wait a rate limit asked for
 (`err.retry_after()`), the HTTP status the GraphQL endpoint refused a request
 with (`err.http_status()`), the backend's GraphQL errors
 (`err.graphql_errors()`), with each one's `message()`, `code()`
-(`extensions.code`), `validation_error_code()` (`validationErrors.errorCode`)
-and `json()`, and what a failed connection came down to
+(`extensions.code`), `validation_error_code()` (`validationErrors.errorCode`),
+`path()` and `json()`, and what a failed connection came down to
 (`err.network_cause()`), such as `operation timed out`, where the message
 leads with what the request was for. Upstream assigns most codes by its
 commands' error messages, so a `query` of your own fails with few of them

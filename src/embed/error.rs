@@ -65,15 +65,23 @@ impl Error {
     }
 
     /// What an app can do about it, so it needn't tell that from the code,
-    /// the HTTP status and the GraphQL errors itself.
+    /// the HTTP status and the GraphQL errors itself. It follows upstream's
+    /// classification, which a release can change as upstream learns which
+    /// errors time fixes. To tell which part of a query failed, go by
+    /// `graphql_errors()` and their paths.
     pub fn next_step(&self) -> NextStep {
         match self.code {
             _ if self.needs_login() => NextStep::Login,
             "rate_limited" => NextStep::Wait(self.retry_after),
             _ if self.transient => NextStep::Retry,
-            "network_error" | "refresh_retryable" | "device_locked" | "backend_graphql_error" => {
-                NextStep::Retry
-            }
+            "network_error"
+            | "refresh_retryable"
+            | "device_locked"
+            | "backend_graphql_error"
+            | "retirement_response_invalid"
+            | "trade_reset_busy" => NextStep::Retry,
+            // Upstream asks to establish the active operation's outcome first.
+            "trade_submission_busy" => NextStep::Stop,
             "backend_http_error" if matches!(self.http_status, Some(500..=599)) => NextStep::Retry,
             _ => NextStep::Stop,
         }
@@ -124,9 +132,11 @@ pub enum NextStep {
     /// long its `Retry-After` asked to wait; without one, wait generously.
     Wait(Option<Duration>),
     /// Try again later: the network or the backend failed (a network error,
-    /// a response cut off or timed out, a 5xx, or a read it answered with an
-    /// `INTERNAL_SERVER_ERROR`, `backend_graphql_error`), the login issuer was
-    /// unavailable, the Mac is locked, or a session refresh needs repeating.
+    /// a response cut off or timed out, a 5xx, a read it answered with an
+    /// `INTERNAL_SERVER_ERROR`, `backend_graphql_error`, or a retirement
+    /// overview in a shape upstream doesn't expect), the login issuer was
+    /// unavailable, the Mac is locked, a session refresh needs repeating, or
+    /// another trade operation was active as `broker trade reset` ran.
     /// A command that changes the account may have gone through before the
     /// network or the backend failed, so check its outcome before repeating it.
     Retry,
@@ -136,6 +146,9 @@ pub enum NextStep {
     /// control, or a cancelled login. Also when a session refresh found the
     /// session replaced by another login with another identity or mode
     /// (`session_changed`): repeated, the call would run with that session.
+    /// And when another trade operation was active as a trade was confirmed
+    /// (`trade_submission_busy`): find out how it ended before confirming
+    /// again.
     Stop,
 }
 
@@ -165,6 +178,13 @@ impl GraphqlError {
         }
         error_code(&self.0["validationErrors"])
             .or_else(|| error_code(&self.0["extensions"]["validationErrors"]))
+    }
+
+    /// Its `path`: the field that failed, from the root, as names and list
+    /// indices, such as `["account", "brokerPortfolio", "moreTransactions"]`.
+    /// None for an error at no field, such as one about the whole document.
+    pub fn path(&self) -> Option<&[Value]> {
+        self.0["path"].as_array().map(Vec::as_slice)
     }
 
     /// The whole error object, for fields the accessors don't cover.
@@ -396,6 +416,7 @@ mod tests {
                 "errorType": "DataFetchingException",
                 "extensions": {"classification": "DataFetchingException", "code": "BAD_REQUEST"},
                 "message": "Transaction with ID tx-1 not found",
+                "path": ["transaction"],
                 "validationErrors": {"errorCode": "TransactionNotFound"}
             },
             {
@@ -417,12 +438,14 @@ mod tests {
         assert_eq!(found.message(), Some("Transaction with ID tx-1 not found"));
         assert_eq!(found.code(), Some("BAD_REQUEST"));
         assert_eq!(found.validation_error_code(), Some("TransactionNotFound"));
+        assert_eq!(found.path(), Some(&[serde_json::json!("transaction")][..]));
         assert_eq!(found.json()["errorType"], "DataFetchingException");
         assert_eq!(found.json(), &errors[0]);
         assert_eq!(
             (empty.message(), empty.code(), empty.validation_error_code()),
             (None, Some("BAD_REQUEST"), None)
         );
+        assert_eq!(empty.path(), None);
         let plain = anyhow::anyhow!("GraphQL returned errors for TransactionDetails");
         assert!(Error::from(plain).graphql_errors().is_empty());
 
@@ -535,6 +558,18 @@ mod tests {
         assert_eq!(cancelled.next_step(), NextStep::Stop);
         let changed = anyhow::Error::new(crate::session::SessionChanged);
         assert_eq!(next(changed), NextStep::Stop);
+
+        // Upstream's diagnostics, by the code and exit code it raises them with.
+        let diagnostic = |code| {
+            let diagnostic = crate::diagnostic::Diagnostic::new(code, 30, code, Vec::new());
+            anyhow::Error::new(diagnostic)
+        };
+        assert_eq!(next(diagnostic("trade_reset_busy")), NextStep::Retry);
+        let invalid = diagnostic("retirement_response_invalid");
+        assert_eq!(next(invalid), NextStep::Retry);
+        assert_eq!(next(diagnostic("trade_submission_busy")), NextStep::Stop);
+        let unclear = diagnostic("trade_reconciliation_required");
+        assert_eq!(next(unclear), NextStep::Stop);
     }
 
     /// The error reading a GraphQL response's body fails with, as `graphql.rs`
